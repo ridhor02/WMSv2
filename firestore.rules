@@ -1,0 +1,675 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny for any unmapped path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedEmail() &&
+        request.auth.token.email in ['ridhorama17@gmail.com', 'trackrd83@gmail.com'];
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() > 0 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-\\.:]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function cylinderDocPath(cylId) {
+      return /databases/$(database)/documents/cylinders/$(cylId);
+    }
+
+    function inspectionDocPath(inspId) {
+      return /databases/$(database)/documents/cylinder_inspections/$(inspId);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          hasUserProfile() &&
+          getUserData().get('isActive', true) != false &&
+          getUserData().get('status', 'ACTIVE') == 'ACTIVE'
+        )
+      );
+    }
+
+    function getUserRole() {
+      return hasUserProfile() ? getUserData().get('role', 'STOREMAN') : 'NONE';
+    }
+
+    function getUserWarehouse() {
+      return hasUserProfile() ? getUserData().get('assignedWarehouse', 'NONE') : 'NONE';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          hasUserProfile() &&
+          getUserData().get('isActive', true) != false &&
+          getUserData().get('status', 'ACTIVE') == 'ACTIVE' &&
+          getUserRole() == 'ADMIN'
+        )
+      );
+    }
+
+    function isSupervisor() {
+      return isActiveUser() && (isAdmin() || getUserRole() == 'SUPERVISOR');
+    }
+
+    function isStoreman() {
+      return isActiveUser() && (getUserRole() == 'STOREMAN' || isSupervisor());
+    }
+
+    function hasWarehouseAccess(wh) {
+      return isAdmin() || isSupervisor() || getUserWarehouse() == 'ALL' || getUserWarehouse() == wh;
+    }
+
+    function isValidUserCreate(data) {
+      return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.role in ['ADMIN', 'STOREMAN', 'SUPERVISOR'] &&
+        data.assignedWarehouse in ['IDMG', 'LBCT', 'SPCT', 'ALL'] &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 128;
+    }
+
+    function isValidBootstrapOwnerCreate(userId, data) {
+      return userId == request.auth.uid &&
+        isBootstrapAdmin() &&
+        data.uid == request.auth.uid &&
+        data.email == request.auth.token.email &&
+        data.role == 'ADMIN' &&
+        data.assignedWarehouse == 'ALL' &&
+        data.status == 'ACTIVE' &&
+        data.isActive == true &&
+        data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 128;
+    }
+
+    function isValidLegacyEmailSyncCreate(userId, data) {
+      return userId == request.auth.uid &&
+        isVerifiedEmail() &&
+        !exists(userDocPath(userId)) &&
+        data.uid == request.auth.uid &&
+        data.email == request.auth.token.email &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        exists(userDocPath(data.createdByUid)) &&
+        get(userDocPath(data.createdByUid)).data.email == request.auth.token.email &&
+        data.role == get(userDocPath(data.createdByUid)).data.role &&
+        data.assignedWarehouse == get(userDocPath(data.createdByUid)).data.assignedWarehouse &&
+        data.status == get(userDocPath(data.createdByUid)).data.get('status', 'ACTIVE') &&
+        data.isActive == get(userDocPath(data.createdByUid)).data.get('isActive', true) &&
+        data.allowModuleSelection == get(userDocPath(data.createdByUid)).data.get('allowModuleSelection', false) &&
+        isValidUserCreate(data);
+    }
+
+    function isValidUserAdminUpdate(newData, oldData) {
+      return newData.uid == oldData.uid &&
+        newData.role in ['ADMIN', 'STOREMAN', 'SUPERVISOR'] &&
+        newData.assignedWarehouse in ['IDMG', 'LBCT', 'SPCT', 'ALL'];
+    }
+
+    function isValidUserSelfUpdate(newData, oldData) {
+      return newData.uid == oldData.uid &&
+        !newData.diff(oldData).affectedKeys().hasAny([
+          'uid', 'role', 'status', 'isActive', 'permissions',
+          'assignedWarehouse', 'allowModuleSelection', 'email', 'username'
+        ]) &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'displayName', 'lastLoginAt', 'activeDeviceType', 'activeSessionId',
+          'lastSessionActiveAt', 'updatedAt', 'updatedBy', 'photoUrl', 'requirePasswordChange'
+        ]) &&
+        (
+          !newData.diff(oldData).affectedKeys().hasAny(['requirePasswordChange']) ||
+          newData.requirePasswordChange == false
+        );
+    }
+
+    function isCylinderBlockedForNormalOps(cylData) {
+      return cylData.get('safetyHold', false) == true ||
+        cylData.currentStatus == 'INSPECTION' ||
+        cylData.get('requiresSupervisorReview', false) == true;
+    }
+
+    function isAuthorizedRepairInspection(cylId, inspId) {
+      return inspId is string &&
+        isValidId(inspId) &&
+        exists(inspectionDocPath(inspId)) &&
+        get(inspectionDocPath(inspId)).data.cylinderId == cylId &&
+        get(inspectionDocPath(inspId)).data.reviewStatus == 'CONDEMNED_OR_REPAIR' &&
+        get(inspectionDocPath(inspId)).data.supervisorDecision == 'SEND_TO_REPAIR_OR_VENDOR';
+    }
+
+    function isValidCylinderCreate(data) {
+      return data.cylinderNumber is string &&
+        data.cylinderNumber.size() > 0 &&
+        data.cylinderNumber.size() <= 64 &&
+        data.currentWarehouse in ['IDMG', 'LBCT', 'SPCT'] &&
+        data.currentStatus in ['AVAILABLE', 'IN_USE', 'EMPTY', 'TRANSFER', 'VENDOR', 'RETURNED', 'RETURNED_TO_VENDOR', 'DAMAGED', 'LOST', 'RETIRED'] &&
+        data.get('safetyHold', false) == false &&
+        data.get('requiresSupervisorReview', false) == false &&
+        !('latestInspectionId' in data && data.latestInspectionId != null) &&
+        !('latestRiskLevel' in data && data.latestRiskLevel != null) &&
+        !('supervisorDecision' in data && data.supervisorDecision != null);
+    }
+
+    function isValidNormalCylinderUpdate(newData, oldData) {
+      return !isCylinderBlockedForNormalOps(oldData) &&
+        newData.currentWarehouse in ['IDMG', 'LBCT', 'SPCT'] &&
+        (
+          newData.currentStatus in ['AVAILABLE', 'IN_USE', 'EMPTY', 'TRANSFER', 'VENDOR', 'RETURNED', 'RETURNED_TO_VENDOR', 'DAMAGED', 'LOST', 'RETIRED'] ||
+          (oldData.currentStatus == 'IN_USE' && newData.currentStatus == 'INSPECTION')
+        ) &&
+        (isAdmin() || newData.cylinderNumber == oldData.cylinderNumber) &&
+        !newData.diff(oldData).affectedKeys().hasAny([
+          'safetyHold',
+          'safetyHoldReason',
+          'safetyHoldTriggeredAt',
+          'latestInspectionId',
+          'latestInspectionAt',
+          'latestRiskLevel',
+          'requiresSupervisorReview',
+          'supervisorDecision'
+        ]);
+    }
+
+    function isValidInspectionSubmissionCylinderUpdate(cylId, newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly([
+          'currentStatus',
+          'status',
+          'underlyingStatus',
+          'latestInspectionId',
+          'latestInspectionAt',
+          'latestRiskLevel',
+          'requiresSupervisorReview',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        newData.get('safetyHold', false) == oldData.get('safetyHold', false) &&
+        newData.currentStatus == 'INSPECTION' &&
+        newData.requiresSupervisorReview == true &&
+        newData.latestInspectionId is string &&
+        isValidId(newData.latestInspectionId) &&
+        newData.latestRiskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] &&
+        !exists(inspectionDocPath(newData.latestInspectionId)) &&
+        existsAfter(inspectionDocPath(newData.latestInspectionId)) &&
+        getAfter(inspectionDocPath(newData.latestInspectionId)).data.cylinderId == cylId &&
+        getAfter(inspectionDocPath(newData.latestInspectionId)).data.inspectorId == request.auth.uid &&
+        getAfter(inspectionDocPath(newData.latestInspectionId)).data.photoStored == false &&
+        getAfter(inspectionDocPath(newData.latestInspectionId)).data.inspectionMethod == 'LIVE_CAMERA';
+    }
+
+    function isValidSupervisorDecisionCylinderUpdate(cylId, newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly([
+          'currentStatus',
+          'status',
+          'safetyHold',
+          'safetyHoldReason',
+          'safetyHoldTriggeredAt',
+          'requiresSupervisorReview',
+          'supervisorDecision',
+          'underlyingStatus',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        oldData.latestInspectionId is string &&
+        isValidId(oldData.latestInspectionId) &&
+        exists(inspectionDocPath(oldData.latestInspectionId)) &&
+        get(inspectionDocPath(oldData.latestInspectionId)).data.reviewStatus in ['PENDING_SUPERVISOR_REVIEW', 'HOLD_ACTIVE'] &&
+        existsAfter(inspectionDocPath(oldData.latestInspectionId)) &&
+        getAfter(inspectionDocPath(oldData.latestInspectionId)).data.cylinderId == cylId &&
+        getAfter(inspectionDocPath(oldData.latestInspectionId)).data.physicalInspectionVerified == true &&
+        getAfter(inspectionDocPath(oldData.latestInspectionId)).data.supervisorDecisionById == request.auth.uid &&
+        getAfter(inspectionDocPath(oldData.latestInspectionId)).data.supervisorDecision == newData.supervisorDecision &&
+        (
+          (
+            newData.supervisorDecision == 'CLEARED_FOR_SERVICE' &&
+            getAfter(inspectionDocPath(oldData.latestInspectionId)).data.reviewStatus == 'SUPERVISOR_CLEARED' &&
+            newData.safetyHold == false &&
+            newData.requiresSupervisorReview == false &&
+            newData.currentStatus in ['AVAILABLE', 'EMPTY']
+          ) ||
+          (
+            newData.supervisorDecision == 'KEEP_ON_HOLD' &&
+            getAfter(inspectionDocPath(oldData.latestInspectionId)).data.reviewStatus == 'HOLD_ACTIVE' &&
+            newData.safetyHold == true &&
+            newData.requiresSupervisorReview == true &&
+            newData.currentStatus == 'INSPECTION'
+          ) ||
+          (
+            newData.supervisorDecision in ['SEND_TO_REPAIR_OR_VENDOR', 'QUARANTINE_DAMAGED'] &&
+            getAfter(inspectionDocPath(oldData.latestInspectionId)).data.reviewStatus == 'CONDEMNED_OR_REPAIR' &&
+            newData.safetyHold == true &&
+            newData.requiresSupervisorReview == true &&
+            newData.currentStatus == 'DAMAGED'
+          )
+        );
+    }
+
+    function isValidAuthorizedRepairDispatchCylinderUpdate(cylId, newData, oldData) {
+      return oldData.get('safetyHold', false) == true &&
+        isAuthorizedRepairInspection(cylId, oldData.get('latestInspectionId', '')) &&
+        newData.currentStatus == 'RETURNED_TO_VENDOR' &&
+        newData.safetyHold == true &&
+        newData.requiresSupervisorReview == true &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'currentStatus',
+          'status',
+          'returnToVendorId',
+          'returnToVendorDate',
+          'returnDocumentNumber',
+          'safetyHold',
+          'requiresSupervisorReview',
+          'lastMovementDate',
+          'updatedAt',
+          'updatedBy'
+        ]);
+    }
+
+    function isValidInspectionCreate(inspectionId, data) {
+      return data.inspectionId == inspectionId &&
+        data.cylinderId is string && isValidId(data.cylinderId) &&
+        data.cylinderNumber is string && data.cylinderNumber.size() > 0 && data.cylinderNumber.size() <= 64 &&
+        data.warehouse in ['IDMG', 'LBCT', 'SPCT'] &&
+        data.inspectorId == request.auth.uid &&
+        data.inspectionMethod == 'LIVE_CAMERA' &&
+        data.photoStored == false &&
+        !data.keys().hasAny([
+          'photoUrl', 'imageBase64', 'frameBase64', 'frameData',
+          'videoUrl', 'snapshot', 'imageData', 'blob', 'dataUrl'
+        ]) &&
+        data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] &&
+        data.confidenceScore is number && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.reviewStatus in ['PENDING_SUPERVISOR_REVIEW', 'HOLD_ACTIVE'] &&
+        data.supervisorDecision == 'PENDING' &&
+        data.physicalInspectionVerified == false &&
+        !data.keys().hasAny(['supervisorDecisionBy', 'supervisorDecisionById', 'supervisorDecisionAt', 'supervisorNotes']) &&
+        existsAfter(cylinderDocPath(data.cylinderId)) &&
+        getAfter(cylinderDocPath(data.cylinderId)).data.latestInspectionId == inspectionId &&
+        getAfter(cylinderDocPath(data.cylinderId)).data.currentStatus == 'INSPECTION' &&
+        getAfter(cylinderDocPath(data.cylinderId)).data.requiresSupervisorReview == true;
+    }
+
+    function isValidSupervisorInspectionUpdate(inspectionId, newData, oldData) {
+      return oldData.reviewStatus in ['PENDING_SUPERVISOR_REVIEW', 'HOLD_ACTIVE'] &&
+        newData.diff(oldData).affectedKeys().hasOnly([
+          'inspectionMethod',
+          'photoStored',
+          'reviewStatus',
+          'supervisorDecision',
+          'supervisorDecisionBy',
+          'supervisorDecisionById',
+          'supervisorDecisionAt',
+          'supervisorNotes',
+          'physicalInspectionVerified',
+          'safetyHoldTriggered',
+          'auditTrail',
+          'updatedAt'
+        ]) &&
+        newData.inspectionId == oldData.inspectionId &&
+        newData.cylinderId == oldData.cylinderId &&
+        newData.cylinderNumber == oldData.cylinderNumber &&
+        newData.inspectorId == oldData.inspectorId &&
+        newData.warehouse == oldData.warehouse &&
+        newData.riskLevel == oldData.riskLevel &&
+        newData.inspectionMethod == 'LIVE_CAMERA' &&
+        newData.photoStored == false &&
+        newData.physicalInspectionVerified == true &&
+        newData.supervisorDecisionById == request.auth.uid &&
+        newData.supervisorNotes is string &&
+        newData.supervisorNotes.size() >= 3 &&
+        newData.supervisorNotes.size() <= 1000 &&
+        (
+          (
+            newData.supervisorDecision == 'CLEARED_FOR_SERVICE' &&
+            newData.reviewStatus == 'SUPERVISOR_CLEARED' &&
+            newData.safetyHoldTriggered == false
+          ) ||
+          (
+            newData.supervisorDecision == 'KEEP_ON_HOLD' &&
+            newData.reviewStatus == 'HOLD_ACTIVE' &&
+            newData.safetyHoldTriggered == true
+          ) ||
+          (
+            newData.supervisorDecision in ['SEND_TO_REPAIR_OR_VENDOR', 'QUARANTINE_DAMAGED'] &&
+            newData.reviewStatus == 'CONDEMNED_OR_REPAIR' &&
+            newData.safetyHoldTriggered == true
+          )
+        ) &&
+        existsAfter(cylinderDocPath(oldData.cylinderId)) &&
+        getAfter(cylinderDocPath(oldData.cylinderId)).data.supervisorDecision == newData.supervisorDecision &&
+        getAfter(cylinderDocPath(oldData.cylinderId)).data.safetyHold == newData.safetyHoldTriggered;
+    }
+
+    function isValidVendor(data) {
+      return data.vendorCode is string && data.vendorCode.size() > 0 && data.vendorCode.size() <= 64 &&
+        data.vendorName is string && data.vendorName.size() > 0 && data.vendorName.size() <= 128 &&
+        data.contactPerson is string && data.contactPerson.size() > 0 && data.contactPerson.size() <= 128 &&
+        data.vendorType in ['GAS SUPPLIER', 'CYLINDER SUPPLIER', 'REFILL SERVICE', 'OTHER'] &&
+        data.status in ['ACTIVE', 'INACTIVE'];
+    }
+
+    function isValidAuditLogCreate(logId, data) {
+      return data.logId == logId &&
+        data.action is string && data.action.size() > 0 && data.action.size() <= 100 &&
+        data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64 &&
+        data.performedByUid == request.auth.uid;
+    }
+
+    // 1. USERS COLLECTION
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin() || isSupervisor());
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isSupervisor() ||
+        existing().uid == request.auth.uid ||
+        (isVerifiedEmail() && existing().email == request.auth.token.email)
+      );
+      allow create: if isValidId(userId) && (
+        (isAdmin() && isValidUserCreate(incoming())) ||
+        isValidBootstrapOwnerCreate(userId, incoming()) ||
+        isValidLegacyEmailSyncCreate(userId, incoming())
+      );
+      allow update: if isValidId(userId) && isSignedIn() && (
+        (isAdmin() && isValidUserAdminUpdate(incoming(), existing())) ||
+        (request.auth.uid == userId && isActiveUser() && isValidUserSelfUpdate(incoming(), existing()))
+      );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // 1b. USERNAMES MAPPING COLLECTION
+    match /usernames/{username} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin() || isSupervisor();
+      allow create, update, delete: if isValidId(username) && isAdmin();
+    }
+
+    // 2. WAREHOUSES COLLECTION
+    match /warehouses/{warehouseCode} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(warehouseCode) && isSupervisor() &&
+        incoming().warehouseCode is string && incoming().warehouseCode.size() > 0 && incoming().warehouseCode.size() <= 32;
+      allow delete: if isValidId(warehouseCode) && isAdmin();
+    }
+
+    // 2b. DEPARTMENTS COLLECTION
+    match /departments/{departmentId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(departmentId) && isSupervisor();
+      allow delete: if isValidId(departmentId) && isAdmin();
+    }
+
+    // 3. VENDORS COLLECTION
+    match /vendors/{vendorId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(vendorId) && isSupervisor() && isValidVendor(incoming());
+      allow delete: if isValidId(vendorId) && isAdmin();
+    }
+
+    // 4. CYLINDERS COLLECTION
+    match /cylinders/{cylinderId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(cylinderId) && isStoreman() &&
+        hasWarehouseAccess(incoming().currentWarehouse) &&
+        isValidCylinderCreate(incoming());
+      allow update: if isValidId(cylinderId) && (
+        (
+          isStoreman() &&
+          (
+            hasWarehouseAccess(existing().currentWarehouse) ||
+            (
+              existing().currentStatus == 'TRANSFER' &&
+              incoming().currentStatus in ['AVAILABLE', 'EMPTY'] &&
+              hasWarehouseAccess(incoming().currentWarehouse)
+            )
+          ) &&
+          isValidNormalCylinderUpdate(incoming(), existing())
+        ) ||
+        (
+          isStoreman() &&
+          hasWarehouseAccess(existing().currentWarehouse) &&
+          isValidInspectionSubmissionCylinderUpdate(cylinderId, incoming(), existing())
+        ) ||
+        (
+          isSupervisor() &&
+          hasWarehouseAccess(existing().currentWarehouse) &&
+          isValidSupervisorDecisionCylinderUpdate(cylinderId, incoming(), existing())
+        ) ||
+        (
+          isSupervisor() &&
+          hasWarehouseAccess(existing().currentWarehouse) &&
+          isValidAuthorizedRepairDispatchCylinderUpdate(cylinderId, incoming(), existing())
+        )
+      );
+      allow delete: if isValidId(cylinderId) && isAdmin();
+    }
+
+    // 5. TRANSACTIONS COLLECTION (STRICTLY IMMUTABLE)
+    match /transactions/{transactionId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(transactionId) && isStoreman() &&
+        incoming().performedByUid == request.auth.uid &&
+        incoming().transactionType in ['RECEIVE', 'ISSUE', 'RETURN', 'RETURN_TO_VENDOR', 'TRANSFER', 'RECEIVE_TRANSFER', 'ADJUSTMENT'] &&
+        incoming().cylinderNumber is string && incoming().cylinderNumber.size() > 0 && incoming().cylinderNumber.size() <= 64 &&
+        (
+          incoming().transactionType != 'ADJUSTMENT' ||
+          isSupervisor() ||
+          (incoming().get('isCancellation', false) == true && incoming().get('cancelledActivity', '') == 'TRANSFER')
+        ) &&
+        (
+          !(incoming().transactionType in ['ISSUE', 'TRANSFER', 'RECEIVE_TRANSFER']) ||
+          (
+            incoming().cylinderId is string &&
+            isValidId(incoming().cylinderId) &&
+            exists(cylinderDocPath(incoming().cylinderId)) &&
+            !isCylinderBlockedForNormalOps(get(cylinderDocPath(incoming().cylinderId)).data)
+          )
+        ) &&
+        (
+          incoming().transactionType != 'RETURN_TO_VENDOR' ||
+          (
+            incoming().cylinderId is string &&
+            isValidId(incoming().cylinderId) &&
+            exists(cylinderDocPath(incoming().cylinderId)) &&
+            (
+              !isCylinderBlockedForNormalOps(get(cylinderDocPath(incoming().cylinderId)).data) ||
+              (
+                isSupervisor() &&
+                get(cylinderDocPath(incoming().cylinderId)).data.get('safetyHold', false) == true &&
+                isAuthorizedRepairInspection(
+                  incoming().cylinderId,
+                  get(cylinderDocPath(incoming().cylinderId)).data.get('latestInspectionId', '')
+                ) &&
+                existsAfter(cylinderDocPath(incoming().cylinderId)) &&
+                getAfter(cylinderDocPath(incoming().cylinderId)).data.safetyHold == true
+              )
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if isValidId(transactionId) && isAdmin();
+    }
+
+    // 6. CYLINDER HISTORY SNAPSHOTS (STRICTLY IMMUTABLE)
+    match /cylinder_history/{historyId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(historyId) && isStoreman();
+      allow update: if false;
+      allow delete: if isValidId(historyId) && isAdmin();
+    }
+
+    // 7. ATTACHMENTS & CYLINDER PHOTOS COLLECTION (METADATA REFERENCE)
+    match /attachments/{attachmentId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(attachmentId) && isStoreman();
+      allow update: if isValidId(attachmentId) && isSupervisor();
+      allow delete: if isValidId(attachmentId) && isAdmin();
+    }
+
+    match /cylinder_photos/{photoId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(photoId) && isStoreman();
+      allow update: if isValidId(photoId) && isSupervisor();
+      allow delete: if isValidId(photoId) && isAdmin();
+    }
+
+    // 8. AUDIT LOGS (STRICTLY IMMUTABLE & APPEND-ONLY)
+    match /audit_logs/{logId} {
+      allow read: if isActiveUser() && (isAdmin() || isSupervisor());
+      allow create: if isValidId(logId) && isActiveUser() && isValidAuditLogCreate(logId, incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 9. TRANSFERS COLLECTION (INTER-WAREHOUSE TRACKING)
+    match /transfers/{transferId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(transferId) && isStoreman() &&
+        incoming().sourceWarehouse in ['IDMG', 'LBCT', 'SPCT'] &&
+        incoming().destinationWarehouse in ['IDMG', 'LBCT', 'SPCT'] &&
+        hasWarehouseAccess(incoming().sourceWarehouse) &&
+        incoming().status in ['PENDING', 'IN_TRANSIT', 'RECEIVED', 'COMPLETED', 'CANCELLED'];
+      allow update: if isValidId(transferId) && isStoreman() &&
+        (hasWarehouseAccess(existing().sourceWarehouse) || hasWarehouseAccess(existing().destinationWarehouse)) &&
+        incoming().status in ['PENDING', 'IN_TRANSIT', 'RECEIVED', 'COMPLETED', 'CANCELLED'];
+      allow delete: if isValidId(transferId) && isAdmin();
+    }
+
+    // 10. VENDOR RETURNS COLLECTION (RTV APPROVAL WORKFLOW)
+    match /vendor_returns/{docId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(docId) && isStoreman() &&
+        incoming().documentNumber is string && incoming().documentNumber.size() > 0 && incoming().documentNumber.size() <= 128 &&
+        incoming().status in ['DRAFT', 'SUBMITTED'];
+      allow update: if isValidId(docId) && (
+        isSupervisor() ||
+        (isStoreman() && incoming().status in ['DRAFT', 'SUBMITTED', 'CANCELLED'])
+      ) && incoming().status in ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'DISPATCHED', 'RECEIVED_BY_VENDOR', 'CANCELLED'];
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // 11. CYLINDER SIZES MASTER COLLECTION
+    match /cylinder_sizes/{sizeId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(sizeId) && isSupervisor();
+      allow delete: if isValidId(sizeId) && isAdmin();
+    }
+
+    // 12. INVENTORY ITEMS COLLECTION (MASTER SPAREPART)
+    match /inventoryItems/{stockCode} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(stockCode) && isStoreman();
+      allow delete: if isValidId(stockCode) && isAdmin();
+    }
+
+    // 13. INVENTORY TRANSACTIONS COLLECTION
+    match /inventoryTransactions/{txId} {
+      allow read: if isActiveUser();
+      allow create: if isValidId(txId) && isStoreman();
+      allow update: if false;
+      allow delete: if isValidId(txId) && isAdmin();
+    }
+
+    // 14. INVENTORY BALANCES COLLECTION
+    match /inventoryBalances/{balanceId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(balanceId) && isStoreman();
+      allow delete: if isValidId(balanceId) && isAdmin();
+    }
+
+    // 15. INVENTORY UNITS COLLECTION (INDIVIDUAL UNIT QR TRACKING)
+    match /inventoryUnits/{unitId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(unitId) && isStoreman();
+      allow delete: if isValidId(unitId) && isAdmin();
+    }
+
+    // 16. MSDS DOCUMENTS (MATERIAL SAFETY DATA SHEETS)
+    match /msds_documents/{msdsId} {
+      allow read: if isActiveUser();
+      allow create, update: if isValidId(msdsId) && isSupervisor();
+      allow delete: if isValidId(msdsId) && isAdmin();
+    }
+
+    // 17. APP SETTINGS & INTEGRATION TOKENS
+    match /app_settings/{settingId} {
+      allow read, write: if isActiveUser() && isAdmin();
+    }
+
+    // 18. REAL-TIME AI CYLINDER SAFETY INSPECTIONS (STARTER TIER CLIENT SDK + STRICT RULES)
+    match /cylinder_inspections/{inspectionId} {
+      allow get: if isActiveUser() && (
+        isAdmin() ||
+        isSupervisor() ||
+        getUserWarehouse() == 'ALL' ||
+        existing().warehouse == getUserWarehouse()
+      );
+      allow list: if isActiveUser() && (
+        isAdmin() ||
+        isSupervisor() ||
+        getUserWarehouse() == 'ALL' ||
+        existing().warehouse == getUserWarehouse()
+      );
+      allow create: if isValidId(inspectionId) &&
+        isStoreman() &&
+        hasWarehouseAccess(incoming().warehouse) &&
+        isValidInspectionCreate(inspectionId, incoming());
+      allow update: if isValidId(inspectionId) &&
+        isSupervisor() &&
+        hasWarehouseAccess(existing().warehouse) &&
+        isValidSupervisorInspectionUpdate(inspectionId, incoming(), existing());
+      allow delete: if false;
+    }
+
+    // 19. ADMINS LIST
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list, write: if isAdmin();
+    }
+
+    // 20. TEST CONNECTION (ISOLATED CONTROLLED DIAGNOSTIC DOCUMENT)
+    match /test/{docId} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update, delete: if isValidId(docId) &&
+        isActiveUser() &&
+        (isAdmin() || isSupervisor() || docId == ('diag_' + request.auth.uid));
+    }
+  }
+}

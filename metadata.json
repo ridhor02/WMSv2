@@ -1,0 +1,10 @@
+{
+  "name": "Remix Cylinder Inventory \u0026 Tracking System",
+  "description": "Sistem pelacakan dan manajemen inventaris tabung gas real-time multi-warehouse (IDMG, LBCT, SPCT) dengan audit trail, aging monitoring, dan integrasi QR Code.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,400 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Profil pengguna dan hak akses RBAC sistem inventaris tabung",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["ADMIN", "STOREMAN", "SUPERVISOR"] },
+        "assignedWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT", "ALL"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_APPROVAL", "SUSPENDED", "REJECTED"] },
+        "isActive": { "type": "boolean" },
+        "requirePasswordChange": { "type": "boolean" },
+        "activeSessionId": { "type": "string", "maxLength": 128 },
+        "activeDeviceType": { "type": "string", "enum": ["WEB", "ANDROID"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "assignedWarehouse", "isActive"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Master data lokasi warehouse (IDMG, LBCT, SPCT)",
+      "type": "object",
+      "properties": {
+        "warehouseCode": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "name": { "type": "string", "maxLength": 128 },
+        "picName": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 256 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["warehouseCode", "name", "isActive"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Master data vendor gas dan jasa rekonsiliasi tabung",
+      "type": "object",
+      "properties": {
+        "vendorId": { "type": "string", "maxLength": 64 },
+        "vendorCode": { "type": "string", "maxLength": 64 },
+        "vendorName": { "type": "string", "maxLength": 128 },
+        "vendorType": { "type": "string", "enum": ["GAS SUPPLIER", "CYLINDER SUPPLIER", "REFILL SERVICE", "OTHER"] },
+        "contactPerson": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 128 },
+        "address": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vendorId", "vendorName", "isActive"]
+    },
+    "Cylinder": {
+      "title": "Cylinder",
+      "description": "Data master tabung gas dengan pelacakan lokasi, status real-time, dan kontrol Safety HOLD",
+      "type": "object",
+      "properties": {
+        "cylinderId": { "type": "string", "maxLength": 64 },
+        "cylinderNumber": { "type": "string", "maxLength": 64 },
+        "gasType": { "type": "string", "maxLength": 64 },
+        "cylinderSize": { "type": "string", "maxLength": 32 },
+        "vendorId": { "type": "string", "maxLength": 64 },
+        "currentWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "currentStatus": {
+          "type": "string",
+          "enum": ["AVAILABLE", "IN_USE", "EMPTY", "TRANSFER", "INSPECTION", "VENDOR", "RETURNED", "RETURNED_TO_VENDOR", "DAMAGED", "LOST", "RETIRED"]
+        },
+        "underlyingStatus": { "type": "string", "maxLength": 32 },
+        "safetyHold": { "type": "boolean" },
+        "safetyHoldReason": { "type": "string", "maxLength": 1000 },
+        "safetyHoldTriggeredAt": { "type": "string", "format": "date-time" },
+        "requiresSupervisorReview": { "type": "boolean" },
+        "latestInspectionId": { "type": "string", "maxLength": 128 },
+        "latestInspectionAt": { "type": "string", "format": "date-time" },
+        "latestRiskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "supervisorDecision": {
+          "type": "string",
+          "enum": ["PENDING", "CLEARED_FOR_SERVICE", "KEEP_ON_HOLD", "SEND_TO_REPAIR_OR_VENDOR", "QUARANTINE_DAMAGED"]
+        },
+        "holdingStartDate": { "type": "string", "format": "date-time" },
+        "lastMovementDate": { "type": "string", "format": "date-time" },
+        "photoUrl": { "type": "string", "maxLength": 1024 },
+        "currentPIC": { "type": "string", "maxLength": 128 },
+        "currentEquipment": { "type": "string", "maxLength": 128 },
+        "locationDetail": { "type": "string", "maxLength": 128 },
+        "qrCodeData": { "type": "string", "maxLength": 256 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": [
+        "cylinderId",
+        "cylinderNumber",
+        "gasType",
+        "cylinderSize",
+        "currentWarehouse",
+        "currentStatus",
+        "holdingStartDate",
+        "lastMovementDate",
+        "createdAt",
+        "createdBy"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Dokumen transaksi perpindahan dan mutasi status tabung (Immutable)",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "maxLength": 64 },
+        "transactionType": {
+          "type": "string",
+          "enum": ["RECEIVE", "ISSUE", "RETURN", "RETURN_TO_VENDOR", "TRANSFER", "RECEIVE_TRANSFER", "ADJUSTMENT"]
+        },
+        "cylinderId": { "type": "string", "maxLength": 64 },
+        "cylinderNumber": { "type": "string", "maxLength": 64 },
+        "fromWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "toWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "vendorId": { "type": "string", "maxLength": 64 },
+        "PIC": { "type": "string", "maxLength": 128 },
+        "equipment": { "type": "string", "maxLength": 128 },
+        "purpose": { "type": "string", "maxLength": 256 },
+        "documentNumber": { "type": "string", "maxLength": 128 },
+        "transactionDate": { "type": "string", "format": "date-time" },
+        "previousStatus": { "type": "string", "maxLength": 32 },
+        "newStatus": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 1024 },
+        "performedBy": { "type": "string", "maxLength": 128 },
+        "performedByUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transactionId",
+        "transactionType",
+        "cylinderId",
+        "cylinderNumber",
+        "performedByUid",
+        "transactionDate",
+        "createdBy",
+        "createdAt"
+      ]
+    },
+    "Transfer": {
+      "title": "Transfer",
+      "description": "Dokumen pengiriman tabung antar-warehouse (IDMG, LBCT, SPCT)",
+      "type": "object",
+      "properties": {
+        "transferId": { "type": "string", "maxLength": 64 },
+        "transferNumber": { "type": "string", "maxLength": 128 },
+        "sourceWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "destinationWarehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "status": { "type": "string", "enum": ["PENDING", "IN_TRANSIT", "RECEIVED", "COMPLETED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["transferId", "sourceWarehouse", "destinationWarehouse", "status"]
+    },
+    "VendorReturn": {
+      "title": "VendorReturn",
+      "description": "Dokumen persetujuan pengembalian tabung ke vendor (RTV)",
+      "type": "object",
+      "properties": {
+        "documentNumber": { "type": "string", "maxLength": 128 },
+        "warehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "SUBMITTED", "APPROVED", "REJECTED", "DISPATCHED", "RECEIVED_BY_VENDOR", "CANCELLED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentNumber", "status"]
+    },
+    "CylinderHistory": {
+      "title": "CylinderHistory",
+      "description": "Snapshot histori time-series pergerakan tabung gas",
+      "type": "object",
+      "properties": {
+        "historyId": { "type": "string", "maxLength": 64 },
+        "cylinderId": { "type": "string", "maxLength": 64 },
+        "cylinderNumber": { "type": "string", "maxLength": 64 },
+        "transactionId": { "type": "string", "maxLength": 64 },
+        "transactionType": { "type": "string", "maxLength": 32 },
+        "previousState": { "type": "string", "maxLength": 2048 },
+        "newState": { "type": "string", "maxLength": 2048 },
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "recordedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["historyId", "cylinderId", "cylinderNumber", "transactionId", "recordedAt"]
+    },
+    "Attachment": {
+      "title": "Attachment",
+      "description": "Metadata lampiran foto fisik tabung dan dokumen pendukung",
+      "type": "object",
+      "properties": {
+        "attachmentId": { "type": "string", "maxLength": 64 },
+        "entityType": { "type": "string", "enum": ["CYLINDER", "TRANSACTION"] },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "fileName": { "type": "string", "maxLength": 128 },
+        "fileUrl": { "type": "string", "maxLength": 1024 },
+        "fileType": { "type": "string", "maxLength": 64 },
+        "fileSize": { "type": "number" },
+        "description": { "type": "string", "maxLength": 256 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attachmentId", "entityType", "entityId", "fileUrl", "uploadedBy", "uploadedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Jejak audit append-only dan tidak dapat dimanipulasi (Immutable) dengan validasi UID",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 100 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 2048 },
+        "performedBy": { "type": "string", "maxLength": 128 },
+        "performedByUid": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "action", "performedByUid", "timestamp"]
+    },
+    "MsdsDocument": {
+      "title": "MsdsDocument",
+      "description": "Dokumen lembar data keselamatan (MSDS) tabung gas yang tersimpan di Google Drive",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "gasType": { "type": "string", "maxLength": 64 },
+        "documentNumber": { "type": "string", "maxLength": 64 },
+        "revisionNumber": { "type": "string", "maxLength": 32 },
+        "effectiveDate": { "type": "string", "format": "date" },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "driveFileId": { "type": "string", "maxLength": 128 },
+        "webViewLink": { "type": "string", "maxLength": 1024 },
+        "notes": { "type": "string", "maxLength": 1024 },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "gasType", "documentNumber", "fileName", "driveFileId"]
+    },
+    "CylinderInspection": {
+      "title": "CylinderInspection",
+      "description": "Metadata hasil inspeksi keselamatan tabung berbasis kamera live AI tanpa penyimpanan foto permanen dengan persetujuan fisik Supervisor",
+      "type": "object",
+      "properties": {
+        "inspectionId": { "type": "string", "maxLength": 128 },
+        "cylinderId": { "type": "string", "maxLength": 64 },
+        "cylinderNumber": { "type": "string", "maxLength": 64 },
+        "inspectorId": { "type": "string", "maxLength": 128 },
+        "inspectorName": { "type": "string", "maxLength": 128 },
+        "warehouse": { "type": "string", "enum": ["IDMG", "LBCT", "SPCT"] },
+        "inspectionTimestamp": { "type": "string", "format": "date-time" },
+        "inspectionMethod": { "type": "string", "enum": ["LIVE_CAMERA"] },
+        "photoStored": { "type": "boolean" },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "confidenceScore": { "type": "number" },
+        "aiRecommendation": { "type": "string", "maxLength": 128 },
+        "reviewStatus": {
+          "type": "string",
+          "enum": ["PENDING_SUPERVISOR_REVIEW", "HOLD_ACTIVE", "SUPERVISOR_CLEARED", "CONDEMNED_OR_REPAIR"]
+        },
+        "safetyHoldTriggered": { "type": "boolean" },
+        "physicalInspectionVerified": { "type": "boolean" },
+        "supervisorDecision": {
+          "type": "string",
+          "enum": ["PENDING", "CLEARED_FOR_SERVICE", "KEEP_ON_HOLD", "SEND_TO_REPAIR_OR_VENDOR", "QUARANTINE_DAMAGED"]
+        },
+        "supervisorDecisionById": { "type": "string", "maxLength": 128 },
+        "supervisorNotes": { "type": "string", "maxLength": 1000 }
+      },
+      "required": [
+        "inspectionId",
+        "cylinderId",
+        "cylinderNumber",
+        "inspectorId",
+        "warehouse",
+        "inspectionTimestamp",
+        "inspectionMethod",
+        "photoStored",
+        "riskLevel",
+        "reviewStatus",
+        "supervisorDecision",
+        "physicalInspectionVerified"
+      ]
+    },
+    "GenericMasterRecord": {
+      "title": "GenericMasterRecord",
+      "description": "Master data operasional pendukung (departemen, ukuran tabung, sparepart, pengaturan)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "User" },
+      "description": "Profil pengguna dan hak akses (RBAC)"
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Pemetaan username ke profil akun"
+    },
+    "/warehouses/{warehouseCode}": {
+      "schema": { "$ref": "Warehouse" },
+      "description": "Master data lokasi warehouse IDMG, LBCT, dan SPCT"
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Master data departemen pengguna tabung"
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "Vendor" },
+      "description": "Master data rekanan vendor pengisian dan kalibrasi gas"
+    },
+    "/cylinders/{cylinderId}": {
+      "schema": { "$ref": "Cylinder" },
+      "description": "Master data tabung gas dengan pelacakan lokasi, status real-time, dan Safety HOLD"
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "Transaction" },
+      "description": "Catatan transaksi keluar masuk dan pergerakan tabung (Immutable)"
+    },
+    "/transfers/{transferId}": {
+      "schema": { "$ref": "Transfer" },
+      "description": "Dokumen transfer antar-warehouse IDMG, LBCT, SPCT"
+    },
+    "/vendor_returns/{docId}": {
+      "schema": { "$ref": "VendorReturn" },
+      "description": "Dokumen pengembalian tabung ke vendor (RTV)"
+    },
+    "/cylinder_history/{historyId}": {
+      "schema": { "$ref": "CylinderHistory" },
+      "description": "Histori snapshot kronologis pergerakan tabung"
+    },
+    "/attachments/{attachmentId}": {
+      "schema": { "$ref": "Attachment" },
+      "description": "Metadata lampiran berkas dan foto fisik tabung"
+    },
+    "/cylinder_photos/{photoId}": {
+      "schema": { "$ref": "Attachment" },
+      "description": "Metadata foto fisik tabung"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "AuditLog" },
+      "description": "Immutable append-only audit trail"
+    },
+    "/cylinder_sizes/{sizeId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Master data ukuran kapasitas tabung"
+    },
+    "/inventoryItems/{stockCode}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Master data sparepart dan item inventaris"
+    },
+    "/inventoryTransactions/{txId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Catatan transaksi inventaris sparepart (Immutable)"
+    },
+    "/inventoryBalances/{balanceId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Saldo stok inventaris sparepart"
+    },
+    "/inventoryUnits/{unitId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Pelacakan QR unit inventaris individual"
+    },
+    "/msds_documents/{msdsId}": {
+      "schema": { "$ref": "MsdsDocument" },
+      "description": "Dokumen lembar data keselamatan (MSDS) dan metadata Google Drive"
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Pengaturan aplikasi dan integrasi khusus Administrator"
+    },
+    "/cylinder_inspections/{inspectionId}": {
+      "schema": { "$ref": "CylinderInspection" },
+      "description": "Rekaman metadata inspeksi keselamatan tabung real-time tanpa foto permanen (photoStored = false)"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Daftar UID administrator terverifikasi"
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "GenericMasterRecord" },
+      "description": "Dokumen uji koneksi terkontrol untuk diagnostik Firebase"
+    }
+  }
+}
